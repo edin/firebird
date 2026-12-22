@@ -296,6 +296,48 @@ void Parser::yyReducePosn(YYPOSN& ret, YYPOSN* termPosns, YYSTYPE* /*termVals*/,
 }
 
 
+// A SELECT without FROM may end immediately before a clause belonging to
+// the enclosing statement. Use the saved token position, not lex.ptr, since
+// btyacc can replay tokens. trailingLastPos already skips comments and spaces.
+int Parser::selectItemLookahead(int token, const Position& pos) const
+{
+	const auto next = pos.trailingLastPos;
+	const auto word = [this, next](const char* text)
+	{
+		const auto len = strlen(text);
+		return size_t(lex.end - next) >= len && !fb_utils::strnicmp(next, text, len) &&
+			(next + len == lex.end || !(classes(next[len]) & CHR_IDENT));
+	};
+
+	switch (token)
+	{
+	case TOK_AS:
+		return word("CURSOR") ? TOK_FROM : token;
+	case TOK_IN:
+		return word("TABLESPACE") ? TOK_FROM : token;
+	case TOK_ENABLE:
+	case TOK_DISABLE:
+		return word("PUBLICATION") ? token : TOK_SELECT_ALIAS;
+	case TOK_SQL:
+		return word("SECURITY") ? token : TOK_SELECT_ALIAS;
+	case TOK_OPTIMIZE:
+		return word("FOR") ? token : TOK_SELECT_ALIAS;
+	case TOK_RETURNING:
+	case TOK_TABLESPACE:
+		if (next == lex.end || *next == ',' || *next == ')' || *next == ';' ||
+			word("FROM") || word("WHERE") || word("GROUP") || word("HAVING") ||
+			word("WINDOW") || word("PLAN") || word("ORDER") || word("ROWS") ||
+			word("OFFSET") || word("FETCH") || word("UNION") || word("INTO") ||
+			word("DO") || word("FOR") || word("WITH") || word("AS"))
+		{
+			return TOK_SELECT_ALIAS;
+		}
+		break;
+	}
+
+	return token;
+}
+
 int Parser::yylex()
 {
 	if (!yylexSkipSpaces())

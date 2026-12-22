@@ -1154,11 +1154,16 @@ RseNode* PASS1_derived_table(DsqlCompilerScratch* dsqlScratch, SelectExprNode* i
 		//   Good thing is that only 1 recordstream is made for the sub-select, but
 		//   the worse thing is that a UNION currently can't be used in
 		//   deciding the JOIN order.
-		bool foundSubSelect = false;
+		// A tableless query also needs a stream to mark its fields NULL
+		// when the derived table is on the unmatched side of an outer join.
+		bool materialize = false;
 		if (auto queryNode = nodeAs<RseNode>(query))
-			foundSubSelect = SubSelectFinder::find(dsqlScratch->getPool(), queryNode->dsqlSelectList);
+		{
+			materialize = queryNode->dsqlFrom->items.isEmpty() ||
+				SubSelectFinder::find(dsqlScratch->getPool(), queryNode->dsqlSelectList);
+		}
 
-		if (foundSubSelect)
+		if (materialize)
 		{
 			UnionSourceNode* unionExpr = FB_NEW_POOL(pool) UnionSourceNode(pool);
 			unionExpr->dsqlClauses = FB_NEW_POOL(pool) RecSourceListNode(pool, 1);
@@ -2032,6 +2037,14 @@ static RseNode* pass1_rse_impl(DsqlCompilerScratch* dsqlScratch, RecordSourceNod
 
 	// Process select list, if any. If not, generate one
 	ValueListNode* selectList = inputRse->dsqlSelectList;
+
+	// SELECT * requires a source whose columns can be expanded.
+	if (!selectList && streamList->items.isEmpty())
+	{
+		ERRD_post(Arg::Gds(isc_sqlerr) << Arg::Num(-104) <<
+				  Arg::Gds(isc_token_err) << Arg::Gds(isc_random) << "*");
+	}
+
 	// First expand select list, this will expand nodes with asterisk.
 	++dsqlScratch->inSelectList;
 	selectList = PASS1_expand_select_list(dsqlScratch, selectList, rse->dsqlStreams);

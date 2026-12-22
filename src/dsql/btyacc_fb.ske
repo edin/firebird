@@ -250,6 +250,22 @@ int Parser::parseAux()
   }
 
   //
+  // Only a completed select-list value can shift SELECT_ALIAS. For AS
+  // CURSOR and IN TABLESPACE, use the same reduction as before FROM,
+  // leaving the actual lookahead available to the enclosing statement.
+  if ((yyn = yysindex[yystate]) &&
+      (yyn += TOK_SELECT_ALIAS) >= 0 && yyn <= YYTABLESIZE &&
+      yycheck[yyn] == TOK_SELECT_ALIAS) {
+    const int lookahead = selectItemLookahead(yychar, yyposn);
+    if (lookahead == TOK_SELECT_ALIAS)
+      yychar = lookahead;
+    else if (lookahead != yychar && (yyn = yyrindex[yystate]) &&
+        (yyn += lookahead) >= 0 && yyn <= YYTABLESIZE && yycheck[yyn] == lookahead) {
+      yyn = yytable[yyn];
+      goto yyreduce;
+    }
+  }
+
   // Do we have a conflict?
   //
   if ((yyn = yycindex[yystate]) &&

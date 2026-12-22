@@ -209,6 +209,7 @@ private:
 		int termNo, int stkPos, int yychar, YYPOSN& yyposn, void*);
 
 	int yylex();
+	int selectItemLookahead(int token, const Position& pos) const;
 	bool yylexSkipSpaces();
 	bool yylexSkipEol();	// returns true if EOL is detected and skipped
 	int yylexAux();

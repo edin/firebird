@@ -734,9 +734,13 @@ using namespace Firebird;
 %token <metaNamePtr> UNLIST
 %token <metaNamePtr> VALIDATE
 %token <metaNamePtr> WITHIN
+%token <metaNamePtr> SELECT_ALIAS
 
 // precedence declarations for expression evaluation
 
+// Prefer an explicit alias or an IN predicate over ending the select item.
+%nonassoc SELECT_VALUE
+%nonassoc AS
 %left	OR
 %left	AND
 %left	NOT
@@ -7126,8 +7130,20 @@ select_item
 
 %type <valueExprNode> value_opt_alias
 value_opt_alias
-	: value
-	| value as_noise symbol_item_alias_name		{ $$ = newNode<DsqlAliasNode>(*$3, $1); }
+	: value %prec SELECT_VALUE
+	| value SELECT_ALIAS						{ $$ = newNode<DsqlAliasNode>(*$2, $1); }
+	| value AS symbol_item_alias_name			{ $$ = newNode<DsqlAliasNode>(*$3, $1); }
+	| value implicit_alias implicit_alias_name	{ $$ = newNode<DsqlAliasNode>(*$3, $1); }
+	;
+
+implicit_alias
+	: /* nothing */
+	;
+
+%type <metaNamePtr> implicit_alias_name
+implicit_alias_name
+	: SYMBOL
+	| unambiguous_keyword
 	;
 
 as_noise
@@ -7139,7 +7155,8 @@ as_noise
 
 %type <recSourceListNode> from_clause
 from_clause
-	: FROM from_list	{ $$ = $2; }
+	: /* nothing */		{ $$ = newNode<RecSourceListNode>(0u); }
+	| FROM from_list	{ $$ = $2; }
 	;
 
 %type <recSourceListNode> from_list
@@ -10526,6 +10543,18 @@ valid_symbol_name
 
 %type <metaNamePtr> non_reserved_word
 non_reserved_word
+	: unambiguous_keyword
+	| RETURNING
+	| DISABLE
+	| ENABLE
+	| SQL
+	| OPTIMIZE
+	| TABLESPACE
+	;
+
+// Other non-reserved words cannot start a clause after a tableless SELECT.
+%type <metaNamePtr> unambiguous_keyword
+unambiguous_keyword
 	: ACTION				// added in IB 5.0/
 	| CASCADE
 	| FREE_IT
@@ -10555,7 +10584,6 @@ non_reserved_word
 	| NEXT
 	| RESTART
 	| COLLATION
-	| RETURNING
 	| IGNORE
 	| LIMBO
 	| UNDO
@@ -10750,8 +10778,6 @@ non_reserved_word
 	| CTR_LITTLE_ENDIAN
 	| CUME_DIST
 	| DEFINER
-	| DISABLE
-	| ENABLE
 	| EXCESS
 	| EXCLUDE
 	| EXTENDED
@@ -10794,7 +10820,6 @@ non_reserved_word
 	| SECURITY
 	| SESSION
 	| SIGNATURE
-	| SQL
 	| SYSTEM
 	| TIES
 	| TOTALORDER
@@ -10808,7 +10833,6 @@ non_reserved_word
 	// added in FB 5.0
 	| BLOBID
 	| LOCKED
-	| OPTIMIZE
 	| QUARTER
 	| TARGET
 	| TEMP
@@ -10830,7 +10854,6 @@ non_reserved_word
 	| GENERATE_SERIES
 	| OWNER
 	| PRIMARY
-	| TABLESPACE
 	| SEARCH_PATH
 	| SCHEMA
 	| UNLIST

@@ -12368,7 +12368,21 @@ void CreateAlterViewNode::execute(thread_db* tdbb, DsqlCompilerScratch* dsqlScra
 
 	dsqlScratch->resetContextStack();
 	++dsqlScratch->contextNumber;
-	RseNode* rse = PASS1_rse(dsqlScratch, selectExpr);
+	// Like a derived table, a tableless view needs a stream for its field mappings.
+	// Materialize the result with a single-member UNION ALL.
+	SelectExprNode* viewSelect = selectExpr;
+	if (const auto query = nodeAs<RseNode>(selectExpr->querySpec);
+		query && query->dsqlFrom->items.isEmpty())
+	{
+		auto& pool = dsqlScratch->getPool();
+		auto source = FB_NEW_POOL(pool) UnionSourceNode(pool);
+		source->dsqlAll = true;
+		source->dsqlClauses = FB_NEW_POOL(pool) RecSourceListNode(pool, viewSelect);
+		viewSelect = FB_NEW_POOL(pool) SelectExprNode(pool);
+		viewSelect->querySpec = source;
+	}
+
+	RseNode* rse = PASS1_rse(dsqlScratch, viewSelect);
 
 	dsqlScratch->getBlrData().clear();
 	dsqlScratch->appendUChar(dsqlScratch->isVersion4() ? blr_version4 : blr_version5);

@@ -248,13 +248,18 @@ void NestedLoopJoin::getLegacyPlan(thread_db* tdbb, string& plan, unsigned level
 		Join::getLegacyPlan(tdbb, plan, level);
 		plan += ")";
 	}
+	else
+		plan += "(SINGLE ROW)";
 }
 
 void NestedLoopJoin::internalGetPlan(thread_db* tdbb, PlanEntry& planEntry, unsigned level, bool recurse) const
 {
 	planEntry.className = "NestedLoopJoin";
 
-	planEntry.lines.add().text = "Nested Loop Join " + printType();
+	if (m_args.isEmpty())
+		planEntry.lines.add().text = "Single Row";
+	else
+		planEntry.lines.add().text = "Nested Loop Join " + printType();
 	printOptInfo(planEntry.lines);
 
 	Join::internalGetPlan(tdbb, planEntry, level, recurse);
