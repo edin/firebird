@@ -4919,14 +4919,15 @@ static RecordSourceNode* dsqlPassRelProc(DsqlCompilerScratch* dsqlScratch, Recor
 	if (relAlias.isEmpty())
 		relAlias = relName.object.c_str();
 
-	SelectExprNode* cte = couldBeCte ? dsqlScratch->findCTE(relName.object) : NULL;
+	DsqlCompilerScratch::CteScope* owner = nullptr;
+	SelectExprNode* cte = couldBeCte ? dsqlScratch->findCTE(relName.object, &owner) : nullptr;
 
 	if (!cte)
 		return PASS1_relation(dsqlScratch, source);
 
 	cte->dsqlFlags |= RecordSourceNode::DFLAG_DT_CTE_USED;
 
-	if ((dsqlScratch->flags & DsqlCompilerScratch::FLAG_RECURSIVE_CTE) &&
+	if (owner->recursive &&
 		 dsqlScratch->currCtes.hasData() &&
 		 (dsqlScratch->currCtes.object() == cte))
 	{
@@ -4950,21 +4951,15 @@ static RecordSourceNode* dsqlPassRelProc(DsqlCompilerScratch* dsqlScratch, Recor
 	UnionSourceNode* unionQuery = nodeAs<UnionSourceNode>(query);
 	const bool isRecursive = unionQuery && unionQuery->recursive;
 
-	const string saveCteName = cte->alias;
+	// CTEs are expanded lazily. Resolve their dependencies in the defining
+	// scope, even when a nested query shadows a name in that scope.
+	AutoSetRestore<DsqlCompilerScratch::CteScope*> restoreScope(&dsqlScratch->cteScope, owner);
+	Stack<SelectExprNode*>::AutoPushPop current(dsqlScratch->currCtes, cte);
+	AutoSaveRestore<string> saveName(&cte->alias);
 	if (!isRecursive)
 		cte->alias = relAlias;
 
-	dsqlScratch->currCtes.push(cte);
-
-	RseNode* derivedNode = PASS1_derived_table(dsqlScratch,
-		cte, (isRecursive ? relAlias.c_str() : NULL));
-
-	if (!isRecursive)
-		cte->alias = saveCteName;
-
-	dsqlScratch->currCtes.pop();
-
-	return derivedNode;
+	return PASS1_derived_table(dsqlScratch, cte, isRecursive ? relAlias.c_str() : nullptr);
 }
 
 // Parse a MAP clause for a union or global aggregate expression.

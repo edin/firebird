@@ -68,8 +68,26 @@ table expression
 	Table expressions can be used in INSERT, UPDATE and DELETE statements 
 (as subqueries of course)
 	Table expressions can be used in procedure language also 
-	WITH statements can not be nested 
+	A query in a subquery or a CTE definition can have its own WITH clause.
+	Names in an inner WITH clause hide matching outer CTE names only within
+that query. Names must be unique within each WITH clause. A CTE resolves
+references in the scope where it was defined, even when used from an inner
+query. Each WITH clause specifies RECURSIVE independently.
 	References between expressions should not have loops
+
+Example of nested WITH clauses:
+
+WITH x(n) AS (SELECT 10 FROM RDB$DATABASE),
+     y(n) AS (SELECT n FROM x)
+SELECT d.inner_n, d.outer_n
+FROM (
+    WITH x(n) AS (SELECT 20 FROM RDB$DATABASE)
+    SELECT x.n AS inner_n, y.n AS outer_n
+    FROM x CROSS JOIN y
+) d;
+
+The result is (20, 10). The inner query sees its own x, while y still
+refers to the outer x.
 
 
 Example of non-recursive common table expressions :

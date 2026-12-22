@@ -67,7 +67,6 @@ public:
 	static const unsigned FLAG_PROCEDURE			= 0x0008;
 	static const unsigned FLAG_TRIGGER				= 0x0010;
 	static const unsigned FLAG_BLOCK				= 0x0020;
-	static const unsigned FLAG_RECURSIVE_CTE		= 0x0040;
 	static const unsigned FLAG_UPDATE_OR_INSERT		= 0x0080;
 	static const unsigned FLAG_FUNCTION				= 0x0200;
 	static const unsigned FLAG_SUB_ROUTINE			= 0x0400;
@@ -116,8 +115,6 @@ public:
 		  emittedOuterMaps(p),
 		  outerLocalContextsMap(p),
 		  ddlSchema(p),
-		  ctes(p),
-		  cteAliases(p),
 		  subFunctions(p),
 		  subProcedures(p),
 		  procedures(p),
@@ -246,35 +243,34 @@ public:
 		contextNumber = 0;
 	}
 
+	struct CteScope
+	{
+		struct Entry
+		{
+			MetaName name;	// independent of the alias used at a reference site
+			SelectExprNode* node;
+			FB_SIZE_T aliasEnd;
+		};
+
+		CteScope(MemoryPool& pool, CteScope* parent, bool recursive)
+			: parent(parent), recursive(recursive), entries(pool), aliases(pool)
+		{}
+
+		CteScope* const parent;
+		const bool recursive;
+		Firebird::HalfStaticArray<Entry, 4> entries;
+		Firebird::HalfStaticArray<const Firebird::string*, 4> aliases;
+	};
+
+	CteScope* cteScope = nullptr;
 	void addCTEs(WithClause* withClause);
-	SelectExprNode* findCTE(const MetaName& name);
-	void clearCTEs();
+	SelectExprNode* findCTE(const MetaName& name, CteScope** owner = nullptr);
 	void checkUnusedCTEs();
 	void addCTEAlias(const Firebird::string& alias);
 
 	const Firebird::string* getNextCTEAlias()
 	{
 		return *(--currCteAlias);
-	}
-
-	void resetCTEAlias(const Firebird::string& alias)
-	{
-#ifdef DEV_BUILD
-		const Firebird::string* const* begin = cteAliases.begin();
-#endif
-
-		currCteAlias = cteAliases.end() - 1;
-		fb_assert(currCteAlias >= begin);
-
-		const Firebird::string* curr = *(currCteAlias);
-
-		while (strcmp(curr->c_str(), alias.c_str()))
-		{
-			currCteAlias--;
-			fb_assert(currCteAlias >= begin);
-
-			curr = *(currCteAlias);
-		}
 	}
 
 	USHORT reserveVarNumber()
@@ -382,8 +378,6 @@ public:
 	dsql_msg* recordKeyMessage = nullptr;	// Side message for positioned DML
 
 private:
-	Firebird::HalfStaticArray<SelectExprNode*, 4> ctes; // common table expressions
-	Firebird::HalfStaticArray<const Firebird::string*, 4> cteAliases; // CTE aliases in recursive members
 	USHORT nextVarNumber = 0;				// Next available variable number
 	bool psql = false;
 	Firebird::LeftPooledMap<MetaName, DeclareSubFuncNode*> subFunctions;

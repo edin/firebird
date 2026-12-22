@@ -188,6 +188,27 @@ static RseNode* pass1_union(DsqlCompilerScratch*, UnionSourceNode*, ValueListNod
 static void pass1_union_auto_cast(DsqlCompilerScratch*, ExprNode*, const dsc&, FB_SIZE_T position);
 static void remap_streams_to_parent_context(ExprNode*, dsql_ctx*);
 
+namespace
+{
+	class WithScope
+	{
+	public:
+		WithScope(DsqlCompilerScratch* scratch, WithClause* clause)
+			: restore(&scratch->cteScope)
+		{
+			if (clause)
+			{
+				scratch->cteScope = &scope.emplace(scratch->getPool(), scratch->cteScope, clause->recursive);
+				scratch->addCTEs(clause);
+			}
+		}
+
+	private:
+		std::optional<DsqlCompilerScratch::CteScope> scope;
+		AutoSaveRestore<DsqlCompilerScratch::CteScope*> restore;
+	};
+}
+
 
 AggregateFinder::AggregateFinder(MemoryPool& pool, DsqlCompilerScratch* aDsqlScratch, bool aWindow)
 	: PermanentStorage(pool),
@@ -1113,6 +1134,7 @@ RseNode* PASS1_derived_table(DsqlCompilerScratch* dsqlScratch, SelectExprNode* i
 	UnionSourceNode* unionQuery = nodeAs<UnionSourceNode>(query);
 	RseNode* rse = NULL;
 	const bool isRecursive = unionQuery && unionQuery->recursive;
+	AutoSaveRestore<USHORT> saveRecursiveCtxId(&dsqlScratch->recursiveCtxId);
 	USHORT recursive_map_ctx = 0;
 
 	if (isRecursive)
@@ -1120,6 +1142,11 @@ RseNode* PASS1_derived_table(DsqlCompilerScratch* dsqlScratch, SelectExprNode* i
 		// Create dummy, non-recursive select dsqlScratch by doing a union of
 		// one, non-recursive member. The dummy will be replaced at the end
 		// of this function.
+
+		// The anchor is compiled directly, bypassing the SelectExprNode that
+		// normally installs its WITH scope. Check unused names only in the
+		// final pass, when references from recursive members are known.
+		WithScope anchorScope(dsqlScratch, input->withClause);
 
 		RecordSourceNode* save = unionQuery->dsqlClauses->items.pop();
 		unionQuery->recursive = false;
@@ -1317,14 +1344,18 @@ RseNode* PASS1_derived_table(DsqlCompilerScratch* dsqlScratch, SelectExprNode* i
 		dsqlScratch->recursiveCtx = context;
 		dsqlScratch->context = &temp;
 
-		const string* const saveCteAlias =
-			dsqlScratch->currCteAlias ? *dsqlScratch->currCteAlias : NULL;
-		dsqlScratch->resetCTEAlias(alias.c_str());
+		AutoSaveRestore<const string* const*> saveAlias(&dsqlScratch->currCteAlias);
+		const auto scope = dsqlScratch->cteScope;
+		for (const auto& entry : scope->entries)
+		{
+			if (entry.node == input)
+			{
+				dsqlScratch->currCteAlias = scope->aliases.begin() + entry.aliasEnd;
+				break;
+			}
+		}
 
 		rse = PASS1_rse(dsqlScratch, input, select);
-
-		if (saveCteAlias)
-			dsqlScratch->resetCTEAlias(*saveCteAlias);
 		dsqlScratch->recursiveCtx = saveRecursiveCtx;
 
 		// Finish off by cleaning up contexts and put them into derivedContext
@@ -1932,29 +1963,15 @@ static RseNode* pass1_rse_impl(DsqlCompilerScratch* dsqlScratch, RecordSourceNod
 
 	if (auto selNode = nodeAs<SelectExprNode>(input))
 	{
-		WithClause* withClause = selNode->withClause;
-		try
-		{
-			if (withClause)
-				dsqlScratch->addCTEs(withClause);
+		WithScope scope(dsqlScratch, selNode->withClause);
 
-			RseNode* ret = pass1_rse(dsqlScratch, selNode->querySpec, selNode->orderClause,
-				selNode->rowsClause, updateLock, skipLocked, selNode->dsqlFlags);
+		RseNode* ret = pass1_rse(dsqlScratch, selNode->querySpec, selNode->orderClause,
+			selNode->rowsClause, updateLock, skipLocked, selNode->dsqlFlags);
 
-			if (withClause)
-			{
-				dsqlScratch->checkUnusedCTEs();
-				dsqlScratch->clearCTEs();
-			}
+		if (selNode->withClause)
+			dsqlScratch->checkUnusedCTEs();
 
-			return ret;
-		}
-		catch (const Exception&)
-		{
-			if (withClause)
-				dsqlScratch->clearCTEs();
-			throw;
-		}
+		return ret;
 	}
 	else if (auto unionNode = nodeAs<UnionSourceNode>(input))
 	{

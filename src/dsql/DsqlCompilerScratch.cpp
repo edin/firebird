@@ -972,55 +972,46 @@ void DsqlCompilerScratch::compileAggregateFunction(Array<NestConst<ParameterClau
 
 void DsqlCompilerScratch::addCTEs(WithClause* withClause)
 {
-	if (ctes.getCount())
+	for (auto cte : *withClause)
 	{
-		ERRD_post(Arg::Gds(isc_sqlerr) << Arg::Num(-104) <<
-				  // WITH clause can't be nested
-				  Arg::Gds(isc_dsql_cte_nested_with));
-	}
+		const MetaName name(cte->alias);
+		for (const auto& entry : cteScope->entries)
+		{
+			if (entry.name == name)
+			{
+				ERRD_post(Arg::Gds(isc_sqlerr) << Arg::Num(-204) <<
+					Arg::Gds(isc_alias_conflict_err) << name.toQuotedString());
+			}
+		}
 
-	if (withClause->recursive)
-		flags |= DsqlCompilerScratch::FLAG_RECURSIVE_CTE;
-
-	const SelectExprNode* const* end = withClause->end();
-
-	for (SelectExprNode* const* cte = withClause->begin(); cte != end; ++cte)
-	{
 		if (withClause->recursive)
 		{
-			currCtes.push(*cte);
+			Stack<SelectExprNode*>::AutoPushPop current(currCtes, cte);
 			PsqlChanger changer(this, false);
-			ctes.add(pass1RecursiveCte(*cte));
-			currCtes.pop();
-
-			// Add CTE name into CTE aliases stack. It allows later to search for
-			// aliases of given CTE.
-			addCTEAlias((*cte)->alias);
+			cte = pass1RecursiveCte(cte);
 		}
-		else
-			ctes.add(*cte);
+
+		cteScope->entries.add({name, cte, cteScope->aliases.getCount()});
 	}
 }
 
-SelectExprNode* DsqlCompilerScratch::findCTE(const MetaName& name)
+SelectExprNode* DsqlCompilerScratch::findCTE(const MetaName& name, CteScope** owner)
 {
-	for (FB_SIZE_T i = 0; i < ctes.getCount(); ++i)
+	for (auto scope = cteScope; scope; scope = scope->parent)
 	{
-		SelectExprNode* cte = ctes[i];
+		for (const auto& entry : scope->entries)
+		{
+			if (entry.name == name)
+			{
+				if (owner)
+					*owner = scope;
 
-		if (cte->alias == name.c_str())
-			return cte;
+				return entry.node;
+			}
+		}
 	}
 
-	return NULL;
-}
-
-void DsqlCompilerScratch::clearCTEs()
-{
-	flags &= ~DsqlCompilerScratch::FLAG_RECURSIVE_CTE;
-	ctes.clear();
-	cteAliases.clear();
-	currCteAlias = NULL;
+	return nullptr;
 }
 
 // Look for unused CTEs and issue a warning about its presence. Also, make DSQL
@@ -1031,11 +1022,10 @@ void DsqlCompilerScratch::clearCTEs()
 void DsqlCompilerScratch::checkUnusedCTEs()
 {
 	bool sqlWarn = false;
-	FB_SIZE_T i;
 
-	for (i = 0; i < ctes.getCount(); ++i)
+	for (const auto& entry : cteScope->entries)
 	{
-		SelectExprNode* cte = ctes[i];
+		SelectExprNode* cte = entry.node;
 
 		if (!(cte->dsqlFlags & RecordSourceNode::DFLAG_DT_CTE_USED))
 		{
@@ -1049,9 +1039,9 @@ void DsqlCompilerScratch::checkUnusedCTEs()
 		}
 	}
 
-	for (i = 0; i < ctes.getCount(); ++i)
+	for (const auto& entry : cteScope->entries)
 	{
-		SelectExprNode* cte = ctes[i];
+		SelectExprNode* cte = entry.node;
 
 		if (!(cte->dsqlFlags & RecordSourceNode::DFLAG_DT_CTE_USED))
 			cte->dsqlPass(this);
@@ -1122,6 +1112,17 @@ void DsqlCompilerScratch::putSubProcedure(DeclareSubProcNode* subProc, bool repl
 // needed. Therefore recursive part is built using newly allocated list nodes.
 SelectExprNode* DsqlCompilerScratch::pass1RecursiveCte(SelectExprNode* input)
 {
+	// A local definition hides the enclosing name, including in the FROM
+	// clauses inspected below for recursive references.
+	if (input->withClause)
+	{
+		for (const auto local : *input->withClause)
+		{
+			if (local->alias == input->alias)
+				return input;
+		}
+	}
+
 	RecordSourceNode* const query = input->querySpec;
 	UnionSourceNode* unionQuery = nodeAs<UnionSourceNode>(query);
 
@@ -1294,6 +1295,7 @@ SelectExprNode* DsqlCompilerScratch::pass1RecursiveCte(SelectExprNode* input)
 
 	SelectExprNode* select = FB_NEW_POOL(getPool()) SelectExprNode(getPool());
 	select->querySpec = unionNode;
+	select->withClause = input->withClause;
 
 	select->alias = input->alias;
 	select->columns = input->columns;
@@ -1513,14 +1515,10 @@ BoolExprNode* DsqlCompilerScratch::pass1JoinIsRecursive(RecordSourceNode*& input
 // CTE name or via alias. We need to substitute this aliases when processing CTE
 // member to resolve field names. Therefore we store all aliases in order of
 // occurrence and later use it in backward order (since our parser is right-to-left).
-// Also we put CTE name after all such aliases to distinguish aliases for
-// different CTE's.
-// We also need to repeat this process if main select expression contains union with
-// recursive CTE
+// Each definition records its own end position in the scope's alias list.
 
 void DsqlCompilerScratch::addCTEAlias(const string& alias)
 {
 	thread_db* tdbb = JRD_get_thread_data();
-	fb_assert(currCteAlias == NULL);
-	cteAliases.add(FB_NEW_POOL(*tdbb->getDefaultPool()) string(*tdbb->getDefaultPool(), alias));
+	cteScope->aliases.add(FB_NEW_POOL(*tdbb->getDefaultPool()) string(*tdbb->getDefaultPool(), alias));
 }
